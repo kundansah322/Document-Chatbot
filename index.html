@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <title>Document Chatbot</title>
+  <style>
+    :root{
+      --bg:#0b0f14; --panel:#121826; --card:#0b1220; --border:#223046;
+      --text:#eaeef6; --muted:#9aa6b2; --blue:#2563eb;
+    }
+    *{box-sizing:border-box;font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial;}
+    body{margin:0;background:var(--bg);color:var(--text);}
+    .wrap{max-width:980px;margin:0 auto;padding:18px;height:100vh;display:flex;flex-direction:column;gap:12px;}
+    header h1{margin:0;font-size:22px;}
+    header p{margin:6px 0 0;color:var(--muted);}
+    .panel{background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:12px;}
+    .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:8px 0;}
+    label{color:var(--muted);font-size:13px;}
+    select,input[type="file"],input[type="text"]{
+      background:var(--card);color:var(--text);border:1px solid var(--border);
+      border-radius:10px;padding:10px;
+    }
+    button{
+      background:var(--blue);color:white;border:0;border-radius:10px;
+      padding:10px 14px;cursor:pointer;
+    }
+    button:hover{opacity:.92}
+    .status{color:#cbd5e1;font-size:13px}
+    .chat{
+      flex:1;overflow:auto;background:var(--card);border:1px solid var(--border);
+      border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:10px;
+    }
+    .msg{max-width:80%;padding:10px 12px;border-radius:12px;white-space:pre-wrap;line-height:1.35}
+    .user{align-self:flex-end;background:#1f2937;}
+    .assistant{align-self:flex-start;background:#111827;border:1px solid var(--border);}
+    .composer{display:flex;gap:10px}
+    .composer input{flex:1}
+    .tiny{font-size:12px;color:var(--muted)}
+    .pill{display:inline-block;padding:4px 8px;border:1px solid var(--border);border-radius:999px;margin-left:8px;color:var(--muted);font-size:12px}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>Document Chatbot <span class="pill">Ollama + Gemini</span></h1>
+      <p>Upload a PDF/DOCX/XLSX and chat with it (no indexing).</p>
+    </header>
+
+    <section class="panel">
+      <div class="row">
+        <input type="file" id="fileInput" />
+        <button id="uploadBtn">Upload</button>
+        <div class="status" id="status">No document uploaded.</div>
+      </div>
+
+      <div class="row">
+        <label>LLM Provider</label>
+        <select id="provider">
+          <option value="ollama">Ollama (Local)</option>
+          <option value="gemini">Gemini (Cloud)</option>
+        </select>
+
+        <label>Model</label>
+        <select id="model"></select>
+
+        <span class="tiny">Use gemma:2b for fast local run</span>
+      </div>
+    </section>
+
+    <main class="chat" id="chat"></main>
+
+    <footer class="composer">
+      <input id="message" type="text" placeholder="Ask something about the document..." />
+      <button id="sendBtn">Send</button>
+    </footer>
+  </div>
+
+  <script>
+    let sessionId = null;
+    let options = null;
+
+    const chat = document.getElementById("chat");
+    const statusEl = document.getElementById("status");
+    const providerEl = document.getElementById("provider");
+    const modelEl = document.getElementById("model");
+
+    function add(role, text){
+      const d = document.createElement("div");
+      d.className = "msg " + role;
+      d.textContent = text;
+      chat.appendChild(d);
+      chat.scrollTop = chat.scrollHeight;
+    }
+
+    async function loadOptions(){
+      const res = await fetch("/api/model-options");
+      options = await res.json();
+      refreshModels();
+    }
+
+    function refreshModels(){
+      const p = providerEl.value;
+      const models = options?.[p] || [];
+      modelEl.innerHTML = "";
+      models.forEach(m=>{
+        const o = document.createElement("option");
+        o.value = m;
+        o.textContent = m;
+        modelEl.appendChild(o);
+      });
+    }
+
+    providerEl.addEventListener("change", refreshModels);
+
+    document.getElementById("uploadBtn").addEventListener("click", async () => {
+      const file = document.getElementById("fileInput").files[0];
+      if(!file) return alert("Choose a file first");
+
+      statusEl.textContent = "Uploading...";
+      const fd = new FormData();
+      fd.append("file", file);
+      fd.append("llm_provider", providerEl.value);
+      fd.append("llm_model", modelEl.value);
+
+      const res = await fetch("/api/upload", { method:"POST", body: fd });
+      const data = await res.json();
+
+      if(!res.ok){
+        statusEl.textContent = "Upload failed";
+        return alert(data.error || "Upload failed");
+      }
+
+      sessionId = data.session_id;
+      statusEl.textContent = `Ready: ${data.filename} (loaded chars: ${data.chars_loaded})`;
+      add("assistant", "Document loaded. Ask me anything about it.");
+    });
+
+    async function send(){
+      const inp = document.getElementById("message");
+      const text = inp.value.trim();
+      if(!text) return;
+      if(!sessionId) return alert("Upload a document first");
+
+      add("user", text);
+      inp.value = "";
+
+      const res = await fetch("/api/chat", {
+        method:"POST",
+        headers:{ "Content-Type":"application/json" },
+        body: JSON.stringify({ session_id: sessionId, message: text })
+      });
+
+      const data = await res.json();
+      if(!res.ok){
+        return add("assistant", "Error: " + (data.error || "unknown"));
+      }
+
+      add("assistant", data.answer);
+    }
+
+    document.getElementById("sendBtn").addEventListener("click", send);
+    document.getElementById("message").addEventListener("keydown", (e)=>{
+      if(e.key === "Enter") send();
+    });
+
+    loadOptions();
+  </script>
+</body>
+</html>
